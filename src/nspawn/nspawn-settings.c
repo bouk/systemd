@@ -49,6 +49,7 @@ Settings *settings_new(void) {
 
                 .private_network = -1,
                 .network_veth = -1,
+                .nat_pmp = -1,
 
                 .full_capabilities = CAPABILITY_QUINTET_NULL,
 
@@ -215,7 +216,8 @@ bool settings_network_configured(Settings *s) {
                 s->network_macvlan ||
                 s->network_ipvlan ||
                 s->network_veth_extra ||
-                s->network_namespace_path;
+                s->network_namespace_path ||
+                s->nat_pmp >= 0;
 }
 
 int settings_allocate_properties(Settings *s) {

@@ -212,6 +212,7 @@ typedef struct Settings {
         char **network_ipvlan;
         char **network_veth_extra;
         ExposePort *expose_ports;
+        int nat_pmp;
 
         /* Additional fields, that are specific to OCI runtime case */
         char *bundle;

@@ -16,6 +16,7 @@ nspawn_sources = files(
 nspawn_extract_sources = files(
         'nspawn-expose-ports.c',
         'nspawn-mount.c',
+        'nspawn-nat-pmp.c',
         'nspawn-network.c',
         'nspawn-oci.c',
         'nspawn-settings.c',

@@ -78,6 +78,7 @@
 #include "nspawn-cgroup.h"
 #include "nspawn-expose-ports.h"
 #include "nspawn-mount.h"
+#include "nspawn-nat-pmp.h"
 #include "nspawn-network.h"
 #include "nspawn-oci.h"
 #include "nspawn-register.h"
@@ -210,6 +211,7 @@ static char *arg_mstack = NULL;
 static char *arg_oci_bundle = NULL;
 static VolatileMode arg_volatile_mode = VOLATILE_NO;
 static ExposePort *arg_expose_ports = NULL;
+static bool arg_nat_pmp = false;
 static char **arg_property = NULL;
 static sd_bus_message *arg_property_message = NULL;
 static UserNamespaceMode arg_userns_mode; /* initialized depending on arg_privileged in run() */
@@ -749,6 +751,7 @@ static int parse_argv(int argc, char *argv[]) {
                 ARG_CLEANUP,
                 ARG_NO_ASK_PASSWORD,
                 ARG_MSTACK,
+                ARG_NAT_PMP,
         };
 
         static const struct option options[] = {
@@ -830,6 +833,7 @@ static int parse_argv(int argc, char *argv[]) {
                 { "cleanup",                no_argument,       NULL, ARG_CLEANUP                },
                 { "no-ask-password",        no_argument,       NULL, ARG_NO_ASK_PASSWORD        },
                 { "mstack",                 required_argument, NULL, ARG_MSTACK                 },
+                { "nat-pmp",                no_argument,       NULL, ARG_NAT_PMP                },
                 {}
         };
 
@@ -1211,6 +1215,11 @@ static int parse_argv(int argc, char *argv[]) {
                                 return log_error_errno(r, "Failed to parse host port %s: %m", optarg);
 
                         arg_settings_mask |= SETTING_EXPOSE_PORTS;
+                        break;
+
+                case ARG_NAT_PMP:
+                        arg_nat_pmp = true;
+                        arg_settings_mask |= SETTING_NETWORK;
                         break;
 
                 case ARG_PROPERTY:
@@ -1740,6 +1749,9 @@ static int verify_arguments(void) {
 
         if (arg_expose_ports && !arg_private_network)
                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Cannot use --port= without private networking.");
+
+        if (arg_nat_pmp && !arg_private_network)
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Cannot use --nat-pmp without private networking.");
 
         if (arg_caps_ambient) {
                 if (arg_caps_ambient == CAP_MASK_UNSET)
@@ -2575,6 +2587,7 @@ struct ExposeArgs {
         union in_addr_union address4;
         union in_addr_union address6;
         sd_netlink *nfnl;
+        NatPmpServer *nat_pmp;
 };
 
 static int on_address_change(sd_netlink *rtnl, sd_netlink_message *m, void *userdata) {
@@ -2585,6 +2598,12 @@ static int on_address_change(sd_netlink *rtnl, sd_netlink_message *m, void *user
 
         (void) expose_port_execute(rtnl, args->nfnl, arg_expose_ports, AF_INET, &args->address4);
         (void) expose_port_execute(rtnl, args->nfnl, arg_expose_ports, AF_INET6, &args->address6);
+
+        if (args->nat_pmp) {
+                (void) nat_pmp_server_update_container_address(args->nat_pmp, AF_INET, &args->address4);
+                (void) nat_pmp_server_update_container_address(args->nat_pmp, AF_INET6, &args->address6);
+        }
+
         return 0;
 }
 
@@ -3547,7 +3566,7 @@ static int inner_child(
         if (arg_private_network)
                 (void) loopback_setup();
 
-        if (arg_expose_ports) {
+        if (arg_expose_ports || arg_nat_pmp) {
                 r = expose_port_send_rtnl(fd_inner_socket);
                 if (r < 0)
                         return r;
@@ -4924,6 +4943,9 @@ static int merge_settings(Settings *settings, const char *path) {
                         free_and_replace(arg_network_zone, settings->network_zone);
 
                         free_and_replace(arg_network_namespace_path, settings->network_namespace_path);
+
+                        if (settings->nat_pmp >= 0)
+                                arg_nat_pmp = settings->nat_pmp;
                 }
         }
 
@@ -5797,13 +5819,22 @@ static int run_container(
         if (fd_kmsg_fifo < 0)
                 return log_error_errno(fd_kmsg_fifo, "Failed to receive kmsg fifo from inner child: %m");
 
-        if (arg_expose_ports) {
+        if (arg_expose_ports || arg_nat_pmp) {
                 r = expose_port_watch_rtnl(event, fd_inner_socket_pair[0], on_address_change, expose_args, &rtnl);
                 if (r < 0)
                         return r;
 
                 (void) expose_port_execute(rtnl, expose_args->nfnl, arg_expose_ports, AF_INET, &expose_args->address4);
                 (void) expose_port_execute(rtnl, expose_args->nfnl, arg_expose_ports, AF_INET6, &expose_args->address6);
+        }
+
+        _cleanup_(nat_pmp_server_freep) NatPmpServer *nat_pmp = NULL;
+        if (arg_nat_pmp && veth_name[0]) {
+                r = nat_pmp_server_new(event, expose_args->nfnl, veth_name, &nat_pmp);
+                if (r < 0)
+                        log_warning_errno(r, "Failed to start NAT-PMP server, ignoring: %m");
+                else
+                        expose_args->nat_pmp = nat_pmp;
         }
 
         _cleanup_(osc_context_closep) sd_id128_t osc_context_id = SD_ID128_NULL;
@@ -6624,10 +6655,10 @@ static int run(int argc, char *argv[]) {
                 goto finish;
         }
 
-        if (arg_expose_ports) {
+        if (arg_expose_ports || arg_nat_pmp) {
                 r = sd_nfnl_socket_open(&nfnl);
                 if (r < 0) {
-                        log_error_errno(r, "Cannot expose configured ports, failed to initialize nftables: %m");
+                        log_error_errno(r, "Failed to initialize nftables: %m");
                         goto finish;
                 }
                 expose_args.nfnl = nfnl;
