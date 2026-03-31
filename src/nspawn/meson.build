@@ -56,6 +56,9 @@ executables += [
         nspawn_test_template + {
                 'sources' : files('test-nspawn-tables.c'),
         },
+        nspawn_test_template + {
+                'sources' : files('test-nspawn-nat-pmp.c'),
+        },
         nspawn_fuzz_template + {
                 'sources' : files('fuzz-nspawn-settings.c'),
         },
